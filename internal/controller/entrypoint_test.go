@@ -270,6 +270,70 @@ func TestStaticArgsEmitSetTuningFlags(t *testing.T) {
 	}
 }
 
+// Kahuna 1.15.6 refuses to start with --rocksdb-shared-memory and no sizes, and the memtable budget
+// must not exceed the cache, so the generated command line must always carry a valid pair.
+func TestStaticArgsSizeSharedMemory(t *testing.T) {
+	const (
+		cacheFlag    = "--rocksdb-shared-memory-budget-mb"
+		memtableFlag = "--rocksdb-shared-memtable-budget-mb"
+	)
+	tests := []struct {
+		name         string
+		enabled      *bool
+		cache        *int32
+		memtable     *int32
+		wantCache    string
+		wantMemtable string
+	}{
+		{name: "off and unset emits no size"},
+		{name: "explicitly off and unset emits no size", enabled: ptr.To(false)},
+		{name: "on and unset gets both defaults", enabled: ptr.To(true), wantCache: "320", wantMemtable: "128"},
+		{
+			name: "on with a large cache keeps the memtable default", enabled: ptr.To(true),
+			cache: ptr.To(int32(1024)), wantCache: "1024", wantMemtable: "128",
+		},
+		{
+			name: "on with a small cache limits the memtable", enabled: ptr.To(true),
+			cache: ptr.To(int32(64)), wantCache: "64", wantMemtable: "64",
+		},
+		{
+			name: "on with a memtable keeps the cache default", enabled: ptr.To(true),
+			memtable: ptr.To(int32(32)), wantCache: "320", wantMemtable: "32",
+		},
+		{
+			name: "on with both keeps both", enabled: ptr.To(true),
+			cache: ptr.To(int32(512)), memtable: ptr.To(int32(256)), wantCache: "512", wantMemtable: "256",
+		},
+		{
+			name: "off with sizes still passes them", cache: ptr.To(int32(512)), memtable: ptr.To(int32(256)),
+			wantCache: "512", wantMemtable: "256",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := testCluster(3)
+			cluster.Spec.Storage.SharedMemory = tc.enabled
+			cluster.Spec.Storage.SharedMemoryBudgetMB = tc.cache
+			cluster.Spec.Storage.SharedMemtableBudgetMB = tc.memtable
+
+			args := staticArgs(cluster)
+			if got, want := hasFlag(args, "--rocksdb-shared-memory"), tc.enabled != nil && *tc.enabled; got != want {
+				t.Errorf("--rocksdb-shared-memory present = %v, want %v", got, want)
+			}
+			for flag, want := range map[string]string{cacheFlag: tc.wantCache, memtableFlag: tc.wantMemtable} {
+				got := argValues(args, flag)
+				if want == "" {
+					if hasFlag(args, flag) {
+						t.Errorf("%s = %v, want the flag absent", flag, got)
+					}
+				} else if len(got) != 1 || got[0] != want {
+					t.Errorf("%s = %v, want [%s]", flag, got, want)
+				}
+			}
+		})
+	}
+}
+
 // The Raft port must also be bound as an HTTPS port: inter-node gRPC rides the TLS listener.
 func TestStaticArgsBindRaftPortAsHTTPS(t *testing.T) {
 	args := staticArgs(testCluster(3))

@@ -34,6 +34,11 @@ const (
 	// rebalancerMovesPerPass bounds new moves per controller pass across repairs and transfers. It
 	// must be at least the server's default of three concurrent repairs plus the transfers above.
 	rebalancerMovesPerPass = 8
+	// defaultSharedCacheMB and defaultSharedMemtableMB size RocksDB shared memory when the spec does
+	// not. They are the server's former defaults. Kahuna 1.15.6 has no such defaults and refuses to
+	// start with --rocksdb-shared-memory and no sizes.
+	defaultSharedCacheMB    int32 = 320
+	defaultSharedMemtableMB int32 = 128
 )
 
 // serverDLLPath is where every published Kahuna image places the server assembly. The operator
@@ -63,6 +68,28 @@ func boolFlag(args []string, flag string, v *bool, want bool) []string {
 		return args
 	}
 	return append(args, flag)
+}
+
+// sharedMemoryArgs appends the RocksDB shared memory flags. With shared memory on, an unset size
+// gets the former server default, so a spec that sets only sharedMemory starts on Kahuna 1.15.6 and
+// means the same on older releases. The flags keep their former names: 1.15.6 still accepts them,
+// and older releases do not define the --storage-shared-* names that replace them.
+func sharedMemoryArgs(args []string, s kahunav1alpha1.StorageSpec) []string {
+	cache, memtable := s.SharedMemoryBudgetMB, s.SharedMemtableBudgetMB
+	if s.SharedMemory != nil && *s.SharedMemory {
+		if cache == nil {
+			size := defaultSharedCacheMB
+			cache = &size
+		}
+		if memtable == nil {
+			// The memtable budget is charged into the cache, so it must not exceed the cache.
+			size := min(defaultSharedMemtableMB, *cache)
+			memtable = &size
+		}
+	}
+	args = boolFlag(args, "--rocksdb-shared-memory", s.SharedMemory, true)
+	args = flagArgs(args, "--rocksdb-shared-memory-budget-mb", cache)
+	return flagArgs(args, "--rocksdb-shared-memtable-budget-mb", memtable)
 }
 
 // staticArgs builds the portion of the command line that is identical on every node. The
@@ -118,9 +145,7 @@ func staticArgs(cluster *kahunav1alpha1.KahunaCluster) []string {
 
 	args = boolFlag(args, "--disable-wal-sync-writes", s.SyncWrites, false)
 	args = boolFlag(args, "--disable-rocksdb-direct-reads", s.DirectReads, false)
-	args = boolFlag(args, "--rocksdb-shared-memory", s.SharedMemory, true)
-	args = flagArgs(args, "--rocksdb-shared-memory-budget-mb", s.SharedMemoryBudgetMB)
-	args = flagArgs(args, "--rocksdb-shared-memtable-budget-mb", s.SharedMemtableBudgetMB)
+	args = sharedMemoryArgs(args, s)
 
 	partitions := int32(3)
 	if cluster.Spec.Partitions != nil {

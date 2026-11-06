@@ -155,12 +155,14 @@ type StorageSpec struct {
 	// +optional
 	SharedMemory *bool `json:"sharedMemory,omitempty"`
 
-	// sharedMemoryBudgetMB is the total shared RocksDB block-cache budget in MiB.
+	// sharedMemoryBudgetMB is the total shared RocksDB block-cache budget in MiB. With sharedMemory
+	// on, it defaults to 320.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	SharedMemoryBudgetMB *int32 `json:"sharedMemoryBudgetMB,omitempty"`
 
 	// sharedMemtableBudgetMB is the shared memtable sub-budget in MiB. Must be <= sharedMemoryBudgetMB.
+	// With sharedMemory on, it defaults to 128, or to sharedMemoryBudgetMB when that is smaller.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	SharedMemtableBudgetMB *int32 `json:"sharedMemtableBudgetMB,omitempty"`
@@ -595,7 +597,7 @@ type KahunaClusterSpec struct {
 	// image moves on its own re-rolls every node on a registry push, and the generated command
 	// line is version-specific: a flag the new server no longer accepts stops the node at
 	// startup. Raise this default deliberately, once the flags are checked against that release.
-	// +kubebuilder:default="kahunakv/kahuna:1.12.9"
+	// +kubebuilder:default="kahunakv/kahuna:1.15.6"
 	// +optional
 	Image string `json:"image,omitempty"`
 

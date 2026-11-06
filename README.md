@@ -357,9 +357,14 @@ needs. Set it to `false` when the issuer's CA is in the image's trust store.
 - Kahuna's command-line parser rejects an option it does not define rather than ignoring it, so an
   older server fails at startup on that same flag.
 
-`spec.image` therefore defaults to an exact tag, `kahunakv/kahuna:1.12.9`, rather than to `latest`.
+`spec.image` therefore defaults to an exact tag, `kahunakv/kahuna:1.15.6`, rather than to `latest`.
 A floating tag re-rolls a running cluster on a registry push, and the generated command line is
 version-specific. Raise the tag deliberately, after checking the flags against that release.
+
+The default applies when a cluster is created. A cluster that already exists keeps the image in its
+spec until you change it. Before you move a cluster across releases, read the upgrade notes of each
+release. Kahuna 1.15.6 adds default limits on client input and connections, and it stamps each
+RocksDB store with its node's Raft endpoint, so a store cannot move to another node.
 
 ## Install
 
@@ -398,6 +403,12 @@ entrypoint with its own generated startup script.
 
 ## Known gaps
 
+- **No admin key support.** Kahuna 1.15 can require an admin key for node removal, backups and other
+  cluster operations, but the operator cannot send one. Do not set `--admin-api-key-file` through
+  `extraArgs`: the server then answers the operator's leave and backup calls with 401, so scale-down
+  stops and backups fail. Without the key, these operations are open to any caller that can reach
+  the client port, and each node logs a warning at startup. Limit access to that port with a
+  NetworkPolicy.
 - **A node rejoining after a long absence can hit the Raft compaction floor.** If the cluster has
   discarded the log the node needs, catch-up cannot complete; seed it from a recent backup first.
   See the [cluster membership operations guide](https://github.com/kahunakv/kahuna/blob/main/docs/cluster-membership-operations-guide.md), §8.

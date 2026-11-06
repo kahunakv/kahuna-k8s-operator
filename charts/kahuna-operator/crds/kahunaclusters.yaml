@@ -1193,7 +1193,7 @@ spec:
                   type: string
                 type: array
               image:
-                default: kahunakv/kahuna:1.12.9
+                default: kahunakv/kahuna:1.15.6
                 description: |-
                   image is the Kahuna server image. The operator overrides the image entrypoint with its own
                   generated startup script, so the stock single-node image works unmodified.
@@ -1969,14 +1969,16 @@ spec:
                       the KV backend and the Raft WAL. Requires both backends to be rocksdb.
                     type: boolean
                   sharedMemoryBudgetMB:
-                    description: sharedMemoryBudgetMB is the total shared RocksDB
-                      block-cache budget in MiB.
+                    description: |-
+                      sharedMemoryBudgetMB is the total shared RocksDB block-cache budget in MiB. With sharedMemory
+                      on, it defaults to 320.
                     format: int32
                     minimum: 1
                     type: integer
                   sharedMemtableBudgetMB:
-                    description: sharedMemtableBudgetMB is the shared memtable sub-budget
-                      in MiB. Must be <= sharedMemoryBudgetMB.
+                    description: |-
+                      sharedMemtableBudgetMB is the shared memtable sub-budget in MiB. Must be <= sharedMemoryBudgetMB.
+                      With sharedMemory on, it defaults to 128, or to sharedMemoryBudgetMB when that is smaller.
                     format: int32
                     minimum: 1
                     type: integer
