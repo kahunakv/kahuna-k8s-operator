@@ -1,6 +1,6 @@
 # Operate and Autoscale a Kahuna Cluster
 
-The operator chooses pod counts through the committed Kahuna roster. Use the `KahunaCluster`, not the managed StatefulSet, as the control surface. The examples assume the operator is installed, the resource is named `kahuna` in namespace `kahuna`, and its keystore is configured as described in the [README](../README.md#tls).
+The operator chooses pod counts through the committed Kahuna roster. Use the `KahunaCluster`, not the managed StatefulSet, as the control surface. The examples assume the operator is installed, the resource is named `kahuna` in namespace `kahuna`, and its keystore is configured as described in [TLS](tls.md).
 
 ## Found an Autoscaled Cluster with Placement
 
@@ -85,7 +85,7 @@ Removing autoscaling alone restores the old `spec.replicas` value and may immedi
 
 Image/configuration changes roll pods; topology changes do not restart existing pods just to update seeds. Rollouts hold while the roster is unreadable or nonconverged. Secret content changes alone do not alter the startup-script hash, so keystore rotation must include a deliberate rollout. Default pod anti-affinity is soft; configure placement constraints for required failure-domain separation.
 
-`spec.backup` schedules coordinated full backups, and optionally incrementals, to one ReadWriteMany volume that every node mounts (see the README's *Backups* section). When a replication factor is set below the most nodes the cluster can have, a backup that covers every partition needs Kahuna 1.12.5 or later: the server composes it from each node's share of the partitions. With an older release tag in `image`, the operator takes no backup and sets `BackupFailing` with reason `UnsupportedImage`. Check a cluster's backups with:
+`spec.backup` schedules coordinated full backups, and optionally incrementals, to one ReadWriteMany volume that every node mounts (see [Backups](backups.md)). When a replication factor is set below the most nodes the cluster can have, a backup that covers every partition needs Kahuna 1.12.5 or later: the server composes it from each node's share of the partitions. With an older release tag in `image`, the operator takes no backup and sets `BackupFailing` with reason `UnsupportedImage`. Check a cluster's backups with:
 
 ```bash
 kubectl -n kahuna get kahunacluster kahuna -o jsonpath='{.status.backup}{"\n"}'
@@ -95,7 +95,7 @@ kubectl -n kahuna get kahunacluster kahuna \
   -o jsonpath='{.status.conditions[?(@.type=="BackupVolumeReady")]}{"\n"}'
 ```
 
-If every pod is `Pending` and the cluster stays `Bootstrapping` after `backup` is added, read `BackupVolumeReady`. Every pod mounts the backup claim, so a claim that does not bind stops them all. The usual cause is a StorageClass without ReadWriteMany: the condition then carries the provisioner's `ProvisioningFailed` message. Set `spec.backup.volume.claim.storageClassName` to a class that supports ReadWriteMany. The operator replaces the claim while it is unbound. Alternatively, name a ReadWriteMany claim in `claimName`. The README shows a hostPath volume for single-node Kind.
+If every pod is `Pending` and the cluster stays `Bootstrapping` after `backup` is added, read `BackupVolumeReady`. Every pod mounts the backup claim, so a claim that does not bind stops them all. The usual cause is a StorageClass without ReadWriteMany: the condition then carries the provisioner's `ProvisioningFailed` message. Set `spec.backup.volume.claim.storageClassName` to a class that supports ReadWriteMany. The operator replaces the claim while it is unbound. Alternatively, name a ReadWriteMany claim in `claimName`. [Backups](backups.md#volume-on-a-single-node-kind-cluster) shows a hostPath volume for single-node Kind.
 
 To pause backups without a rollout, set `spec.backup.suspend: true`. Schedule and suspend changes do not restart pods; every other `backup` field changes the server command line and rolls the cluster. Do not take manual backups against the shared volume while a scheduled one runs: the inline GC after one backup can delete the other's artifacts before its manifest is published.
 

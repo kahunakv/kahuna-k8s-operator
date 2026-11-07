@@ -1,0 +1,52 @@
+# Configuration
+
+## Server flags
+
+Typed fields set the important server flags: `spec.raft`, `spec.transactions`, `spec.workers` and
+`spec.storage`. All tuning fields are optional. If you omit a field, the operator does not pass the
+flag, and the server default applies.
+
+For a flag without a typed field, use `spec.extraArgs`. The operator adds these values after all
+other flags:
+
+```yaml
+spec:
+  extraArgs: ["--max-concurrent-sessions", "1"]
+```
+
+A configuration change restarts the pods one at a time. A change to `replicas` does not restart
+pods.
+
+## Fields you cannot change
+
+The API server rejects a change to these fields. CEL rules in the CRD do this check, so no webhook is
+necessary.
+
+| Field | Reason |
+|---|---|
+| `spec.partitions` | The server builds the partition map once, at bootstrap. |
+| `spec.storage.backend`, `.revision`, `.walBackend`, `.walRevision` | A change makes the existing data unreadable. |
+
+## Server version
+
+The operator needs **Kahuna 1.8.1 or later**:
+
+- From 1.8.x, a configured keystore turns off all plaintext listeners unless
+  `--allow-plaintext-listener` is set. The probes and the operator use the plaintext port, so the
+  operator always sets this flag.
+- An older server stops at startup, because it does not know that flag.
+
+`spec.image` defaults to `kahunakv/kahuna:1.15.6`, not to `latest`. A `latest` tag restarts the
+cluster at each registry push. Also, the operator generates flags for a specific version. Change the
+tag only after you compare the flags with that release.
+
+The default applies only when you create a cluster. An existing cluster keeps its image until you
+change it. Before an upgrade, read the upgrade notes of each release between the two versions. For
+example, Kahuna 1.15.6 adds default limits on client input and connections. It also marks each
+RocksDB store with the Raft endpoint of its node, so a store cannot move to a different node.
+
+## Related pages
+
+- [TLS](tls.md)
+- [Autoscaling](autoscaling.md)
+- [Backups](backups.md)
