@@ -7,8 +7,8 @@ type: application
 # Both are overridden at package time from the release tag. They are kept accurate here anyway so
 # that `helm install ./charts/kahuna-operator` from a source checkout resolves a real image —
 # appVersion carries the v prefix because that is how the images are tagged.
-version: 0.1.1
-appVersion: "v0.1.1"
+version: 0.3.0
+appVersion: "v0.3.0"
 home: https://github.com/kahunakv/kahuna-k8s-operator
 sources:
   - https://github.com/kahunakv/kahuna-k8s-operator
