@@ -203,19 +203,44 @@ func podVolumes(cluster *kahunav1alpha1.KahunaCluster) []corev1.Volume {
 		})
 	}
 
-	if cluster.Spec.Backup != nil {
-		mac := backupMACKeyRef(cluster)
+	if cluster.Spec.Backup == nil {
+		return vols
+	}
+	if backupToVolume(cluster) {
 		vols = append(vols, corev1.Volume{
 			Name: backupVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: backupClaimName(cluster)},
 			},
-		}, corev1.Volume{
-			Name: backupMACVolumeName,
+		})
+	}
+	mac := backupMACKeyRef(cluster)
+	vols = append(vols, corev1.Volume{
+		Name: backupMACVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName:  mac.Name,
+				Items:       []corev1.KeyToPath{{Key: mac.Key, Path: backupMACFileName}},
+				DefaultMode: ptr.To(int32(0o400)),
+			},
+		},
+	})
+	if gcsPackage(cluster) != nil {
+		// The unpacked bundle lives as long as the pod. The package itself is cached on the data
+		// volume; see fetchExtensionScript.
+		vols = append(vols, corev1.Volume{
+			Name:         extensionVolumeName,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		})
+	}
+	if g := backupGCS(cluster); g != nil && g.CredentialsSecretRef != nil {
+		ref := g.CredentialsSecretRef
+		vols = append(vols, corev1.Volume{
+			Name: gcsCredentialsVolName,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName:  mac.Name,
-					Items:       []corev1.KeyToPath{{Key: mac.Key, Path: backupMACFileName}},
+					SecretName:  ref.Name,
+					Items:       []corev1.KeyToPath{{Key: ref.Key, Path: gcsCredentialsFileName}},
 					DefaultMode: ptr.To(int32(0o400)),
 				},
 			},
@@ -250,13 +275,28 @@ func podVolumeMounts(cluster *kahunav1alpha1.KahunaCluster) []corev1.VolumeMount
 			Name: tlsPasswordVolumeName, MountPath: tlsPasswordMountPath, ReadOnly: true,
 		})
 	}
-	if cluster.Spec.Backup != nil {
-		mounts = append(mounts,
-			corev1.VolumeMount{Name: backupVolumeName, MountPath: backupMountPath},
-			corev1.VolumeMount{Name: backupMACVolumeName, MountPath: backupMACMountPath, ReadOnly: true},
-		)
+	if cluster.Spec.Backup == nil {
+		return mounts
+	}
+	if backupToVolume(cluster) {
+		mounts = append(mounts, corev1.VolumeMount{Name: backupVolumeName, MountPath: backupMountPath})
+	}
+	mounts = append(mounts, corev1.VolumeMount{Name: backupMACVolumeName, MountPath: backupMACMountPath, ReadOnly: true})
+	if gcsPackage(cluster) != nil {
+		mounts = append(mounts, corev1.VolumeMount{Name: extensionVolumeName, MountPath: extensionMountPath, ReadOnly: true})
+	}
+	if g := backupGCS(cluster); g != nil && g.CredentialsSecretRef != nil {
+		mounts = append(mounts, corev1.VolumeMount{Name: gcsCredentialsVolName, MountPath: gcsCredentialsMountPath, ReadOnly: true})
 	}
 	return mounts
+}
+
+// initContainers runs before the server: the fetch of a backup extension package, when there is one.
+func initContainers(cluster *kahunav1alpha1.KahunaCluster) []corev1.Container {
+	if c := fetchExtensionContainer(cluster); c != nil {
+		return []corev1.Container{*c}
+	}
+	return nil
 }
 
 // desiredBackupClaim builds the claim the operator creates from spec.backup.volume.claim.
@@ -340,6 +380,7 @@ func desiredStatefulSet(cluster *kahunav1alpha1.KahunaCluster, partition int32) 
 					TopologySpreadConstraints:     cluster.Spec.TopologySpreadConstraints,
 					TerminationGracePeriodSeconds: cluster.Spec.TerminationGracePeriodSeconds,
 					Volumes:                       podVolumes(cluster),
+					InitContainers:                initContainers(cluster),
 					Containers: []corev1.Container{{
 						Name:            containerName,
 						Image:           cluster.Spec.Image,

@@ -125,7 +125,7 @@ func (r *KahunaClusterReconciler) reconcileBackupResources(ctx context.Context, 
 		return nil
 	}
 
-	if b.Volume.Claim != nil {
+	if b.Volume != nil && b.Volume.Claim != nil {
 		desired := desiredBackupClaim(cluster)
 		existing := &corev1.PersistentVolumeClaim{}
 		err := r.Get(ctx, types.NamespacedName{Name: desired.Name, Namespace: desired.Namespace}, existing)
@@ -584,13 +584,23 @@ func imageVersion(image string) (v [3]int, ok bool) {
 	return v, true
 }
 
-// backupUnsupported returns why the cluster's image cannot take a backup that covers every
-// partition, or "" when it can or when its version is unknown.
+// backupUnsupported returns why the cluster's image cannot take the backups the spec asks for, or ""
+// when it can or when its version is unknown.
+//
+// A bucket needs a server that loads its backup target from an extension, Kahuna 1.16.3 or later.
 //
 // Under a replication factor smaller than the node count no node hosts every partition, and only
 // Kahuna 1.12.5 and later compose a backup from every node's share. The most nodes the cluster can
 // have decides it, not the current count: a chain started at 3 nodes continues after a scale-up.
 func backupUnsupported(cluster *kahunav1alpha1.KahunaCluster) string {
+	if backupGCS(cluster) != nil {
+		if v, ok := imageVersion(cluster.Spec.Image); ok && slices.Compare(v[:], gcsBackupVersion[:]) < 0 {
+			minimum := fmt.Sprintf("%d.%d.%d", gcsBackupVersion[0], gcsBackupVersion[1], gcsBackupVersion[2])
+			return fmt.Sprintf("image %s is older than Kahuna %s, the first release that loads the gcs backup "+
+				"target from the Kahuna.Storage.Gcs extension. The nodes cannot start with backup.gcs until "+
+				"spec.image is Kahuna %s or later", cluster.Spec.Image, minimum, minimum)
+		}
+	}
 	r := cluster.Spec.Replication
 	if r == nil {
 		return ""
@@ -768,11 +778,9 @@ func (r *KahunaClusterReconciler) reconcileBackup(ctx context.Context, cluster *
 		r.backups.forget(key)
 		return 0
 	}
-	log := logf.FromContext(ctx).WithValues("backupDir", backupPath(cluster))
+	log := backupLogger(ctx, cluster)
 	now := time.Now()
-
-	volume := r.readBackupVolume(ctx, cluster)
-	setBackupVolumeCondition(cluster, volume)
+	volume := r.reconcileBackupVolume(ctx, cluster)
 
 	st := &kahunav1alpha1.BackupStatus{}
 	if cluster.Status.Backup != nil {
@@ -880,6 +888,26 @@ func (r *KahunaClusterReconciler) reconcileBackup(ctx context.Context, cluster *
 	setBackupCondition(cluster, failing, failedOr("BackupRunning"),
 		fmt.Sprintf("%s%s backup scheduled for %s is running", failure, d.kind, d.scheduled.UTC().Format(time.RFC3339)))
 	return backupPollInterval
+}
+
+// backupLogger names where the cluster's backups go.
+func backupLogger(ctx context.Context, cluster *kahunav1alpha1.KahunaCluster) logr.Logger {
+	if g := backupGCS(cluster); g != nil {
+		return logf.FromContext(ctx).WithValues("bucket", g.Bucket, "prefix", gcsPrefix(cluster))
+	}
+	return logf.FromContext(ctx).WithValues("backupDir", backupPath(cluster))
+}
+
+// reconcileBackupVolume reads the backup claim and writes BackupVolumeReady. A bucket has no claim
+// to bind, so it counts as bound from the start, and the condition is removed.
+func (r *KahunaClusterReconciler) reconcileBackupVolume(ctx context.Context, cluster *kahunav1alpha1.KahunaCluster) backupVolume {
+	if !backupToVolume(cluster) {
+		apimeta.RemoveStatusCondition(&cluster.Status.Conditions, kahunav1alpha1.ConditionBackupVolumeReady)
+		return backupVolume{bound: true, ready: true}
+	}
+	volume := r.readBackupVolume(ctx, cluster)
+	setBackupVolumeCondition(cluster, volume)
+	return volume
 }
 
 // untilDue converts the next due time into a requeue delay. Zero means none is needed.

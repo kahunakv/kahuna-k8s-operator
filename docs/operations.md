@@ -9,7 +9,7 @@ Any founding size works on Kahuna 1.12.3 or later. Give the cluster enough parti
 ```yaml
 spec:
   replicas: 4
-  image: kahunakv/kahuna:1.15.6
+  image: kahunakv/kahuna:1.17.3
   partitions: 16
   replication:
     factor: 3
@@ -85,7 +85,7 @@ Removing autoscaling alone restores the old `spec.replicas` value and may immedi
 
 Image/configuration changes roll pods; topology changes do not restart existing pods just to update seeds. Rollouts hold while the roster is unreadable or nonconverged. Secret content changes alone do not alter the startup-script hash, so keystore rotation must include a deliberate rollout. Default pod anti-affinity is soft; configure placement constraints for required failure-domain separation.
 
-`spec.backup` schedules coordinated full backups, and optionally incrementals, to one ReadWriteMany volume that every node mounts (see [Backups](backups.md)). When a replication factor is set below the most nodes the cluster can have, a backup that covers every partition needs Kahuna 1.12.5 or later: the server composes it from each node's share of the partitions. With an older release tag in `image`, the operator takes no backup and sets `BackupFailing` with reason `UnsupportedImage`. Check a cluster's backups with:
+`spec.backup` schedules coordinated full backups, and optionally incrementals, to one ReadWriteMany volume that every node mounts, or to a Google Cloud Storage bucket (see [Backups](backups.md)). When a replication factor is set below the most nodes the cluster can have, a backup that covers every partition needs Kahuna 1.12.5 or later: the server composes it from each node's share of the partitions. With an older release tag in `image`, the operator takes no backup and sets `BackupFailing` with reason `UnsupportedImage`. Check a cluster's backups with:
 
 ```bash
 kubectl -n kahuna get kahunacluster kahuna -o jsonpath='{.status.backup}{"\n"}'
@@ -94,6 +94,8 @@ kubectl -n kahuna get kahunacluster kahuna \
 kubectl -n kahuna get kahunacluster kahuna \
   -o jsonpath='{.status.conditions[?(@.type=="BackupVolumeReady")]}{"\n"}'
 ```
+
+If a node of a bucket cluster stays in `CrashLoopBackOff` after `backup.gcs` is added, read its log (`kubectl logs <pod> -c kahuna --previous`): the last line starts with `Kahuna stopped because` and names the bucket check or the credentials that failed. If it stays in `Init:CrashLoopBackOff`, read `kubectl logs <pod> -c fetch-backup-extension`: the package source could not be reached, or the package did not have the expected SHA-256.
 
 If every pod is `Pending` and the cluster stays `Bootstrapping` after `backup` is added, read `BackupVolumeReady`. Every pod mounts the backup claim, so a claim that does not bind stops them all. The usual cause is a StorageClass without ReadWriteMany: the condition then carries the provisioner's `ProvisioningFailed` message. Set `spec.backup.volume.claim.storageClassName` to a class that supports ReadWriteMany. The operator replaces the claim while it is unbound. Alternatively, name a ReadWriteMany claim in `claimName`. [Backups](backups.md#volume-on-a-single-node-kind-cluster) shows a hostPath volume for single-node Kind.
 

@@ -19,8 +19,8 @@
   (`--pitr-bootstrap-from latest`), but only from a backup that holds all partitions. Kahuna 1.12.5
   and later make such backups with a replication factor. The operator does not use this feature
   yet.
-- **Backups go only to a shared volume.** The standard server has no GCS backup provider (Kahuna
-  task `19b5142e`). Thus a bucket cannot hold backups yet.
+- **Only Google Cloud Storage buckets.** Backups go to a shared volume or to a GCS bucket. The
+  operator has no other object store target.
 - **`nodeId` shows 0 for founding members.** Kommander makes the first roster from discovery, which
   gives endpoints but not node IDs. A founding node never sends the Join call that replaces the 0
   (`RaftSystemCoordinator.cs:469`). This is intentional in Kahuna and has no effect, because the
@@ -30,4 +30,4 @@
 ## Not implemented
 
 - Restore, as a CRD or as a field. The server has a `/v1/restore` endpoint.
-- Backups to GCS, and new nodes that start from these backups. The server must support GCS first.
+- New nodes that start from a backup in a bucket (`--pitr-bootstrap-from`).

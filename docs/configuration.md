@@ -36,7 +36,7 @@ The operator needs **Kahuna 1.8.1 or later**:
   operator always sets this flag.
 - An older server stops at startup, because it does not know that flag.
 
-`spec.image` defaults to `kahunakv/kahuna:1.15.6`, not to `latest`. A `latest` tag restarts the
+`spec.image` defaults to `kahunakv/kahuna:1.17.3`, not to `latest`. A `latest` tag restarts the
 cluster at each registry push. Also, the operator generates flags for a specific version. Change the
 tag only after you compare the flags with that release.
 
@@ -44,6 +44,16 @@ The default applies only when you create a cluster. An existing cluster keeps it
 change it. Before an upgrade, read the upgrade notes of each release between the two versions. For
 example, Kahuna 1.15.6 adds default limits on client input and connections. It also marks each
 RocksDB store with the Raft endpoint of its node, so a store cannot move to a different node.
+
+Some flags depend on the version in the image tag:
+
+| Field | Kahuna 1.16.9 and later | Older |
+|---|---|---|
+| `raft.enableCheckQuorum` | `--raft-enable-check-quorum true` or `false`. The bare flag stops the server. | The bare flag for `true`. `false` has no effect. |
+| `backup.gcs` | Needs 1.16.3 or later. | The node does not start. |
+
+The operator cannot read the version of an image without a release tag, for example `latest`, a
+branch build or a digest. It uses the flags of the newest release for such an image.
 
 ## Related pages
 

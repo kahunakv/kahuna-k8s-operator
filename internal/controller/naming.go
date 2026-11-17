@@ -56,6 +56,28 @@ const (
 	backupMACFileName  = "key"
 	backupMACKeyPath   = backupMACMountPath + "/" + backupMACFileName
 
+	// localBackupDir is each node's own backup directory when the backups go to a bucket. The bucket
+	// holds the catalog, so the directory is not shared; the server only checks that it is safe and
+	// keeps restore targets out of it.
+	localBackupDir = storageMountPath + "/backup"
+	// backupScratchDir is where a node stages a full backup before the upload. It is on the data
+	// volume on purpose: RocksDB builds the checkpoint from hard links to the live files, which costs
+	// no copy only on the same filesystem as the store.
+	backupScratchDir = storageMountPath + "/backup-scratch"
+	// extensionCacheDir keeps the fetched extension packages on the data volume, so a node restarts
+	// without the package source.
+	extensionCacheDir = storageMountPath + "/extensions"
+	// extensionMountPath is where the init container unpacks the extension bundle for the server.
+	extensionMountPath = "/opt/kahuna/extensions"
+	// gcsBundleDir is the directory of the unpacked Kahuna.Storage.Gcs bundle.
+	gcsBundleDir = extensionMountPath + "/gcs"
+	// gcsAssemblyName is the DLL that the server loads from the bundle.
+	gcsAssemblyName = "Kahuna.Storage.Gcs.dll"
+	// gcsCredentialsMountPath holds the service-account key file, when one is given.
+	gcsCredentialsMountPath = "/etc/kahuna/backup-gcs"
+	gcsCredentialsFileName  = "credentials.json"
+	gcsCredentialsPath      = gcsCredentialsMountPath + "/" + gcsCredentialsFileName
+
 	dataVolumeName        = "data"
 	walVolumeName         = "wal"
 	configVolumeName      = "config"
@@ -63,6 +85,11 @@ const (
 	tlsPasswordVolumeName = "tls-password"
 	backupVolumeName      = "backup"
 	backupMACVolumeName   = "backup-mac"
+	extensionVolumeName   = "backup-extension"
+	gcsCredentialsVolName = "backup-gcs-credentials"
+
+	// fetchExtensionContainerName is the init container that fetches the backup extension package.
+	fetchExtensionContainerName = "fetch-backup-extension"
 
 	containerName = "kahuna"
 
@@ -97,8 +124,21 @@ func pdbName(cluster *kahunav1alpha1.KahunaCluster) string { return cluster.Name
 // certificateName is the cert-manager Certificate and the Secret it writes.
 func certificateName(cluster *kahunav1alpha1.KahunaCluster) string { return cluster.Name + "-tls" }
 
+// backupToVolume reports whether the cluster keeps its backups on a shared volume.
+func backupToVolume(cluster *kahunav1alpha1.KahunaCluster) bool {
+	return cluster.Spec.Backup != nil && cluster.Spec.Backup.Volume != nil
+}
+
+// backupGCS returns the bucket settings when the cluster keeps its backups in a bucket, or nil.
+func backupGCS(cluster *kahunav1alpha1.KahunaCluster) *kahunav1alpha1.BackupGCSSpec {
+	if cluster.Spec.Backup == nil {
+		return nil
+	}
+	return cluster.Spec.Backup.GCS
+}
+
 // backupClaimName is the PersistentVolumeClaim holding the backups: the user's own claim, or the
-// one the operator creates from spec.backup.volume.claim.
+// one the operator creates from spec.backup.volume.claim. Only valid when backupToVolume is true.
 func backupClaimName(cluster *kahunav1alpha1.KahunaCluster) string {
 	if v := cluster.Spec.Backup.Volume; v.ClaimName != nil {
 		return *v.ClaimName
@@ -111,12 +151,27 @@ func backupMACSecretName(cluster *kahunav1alpha1.KahunaCluster) string {
 	return cluster.Name + "-backup-mac"
 }
 
-// backupPath is the server's backup directory. It is a subdirectory of the mount, not the mount
-// itself, for two reasons. Two clusters can then share one claim. And the server refuses a backup
-// directory that is group-writable, which the root of a volume often is (an fsGroup makes it so);
-// a subdirectory that does not exist yet is created by the server with mode 0700.
+// backupPath is the server's backup directory.
+//
+// On a shared volume it is a subdirectory of the mount, not the mount itself, for two reasons. Two
+// clusters can then share one claim. And the server refuses a backup directory that is
+// group-writable, which the root of a volume often is (an fsGroup makes it so); a subdirectory that
+// does not exist yet is created by the server with mode 0700.
+//
+// With a bucket the catalog is in the bucket, and the directory is the node's own, on its data volume.
 func backupPath(cluster *kahunav1alpha1.KahunaCluster) string {
+	if backupGCS(cluster) != nil {
+		return localBackupDir
+	}
 	return backupMountPath + "/" + cluster.Name
+}
+
+// gcsPrefix is the start of every object name the cluster writes to its bucket.
+func gcsPrefix(cluster *kahunav1alpha1.KahunaCluster) string {
+	if p := backupGCS(cluster).Prefix; p != nil {
+		return *p
+	}
+	return cluster.Namespace + "/" + cluster.Name + "/"
 }
 
 // backupClusterID is the id stamped into every backup.

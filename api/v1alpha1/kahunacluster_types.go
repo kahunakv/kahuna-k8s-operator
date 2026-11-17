@@ -70,7 +70,8 @@ const (
 	ConditionBackupFailing = "BackupFailing"
 	// ConditionBackupVolumeReady is true when the backup claim is bound and every node can mount it.
 	// While it is false because the claim is not bound, no pod can start, and the message names the
-	// cause, such as a provisioner that cannot give ReadWriteMany.
+	// cause, such as a provisioner that cannot give ReadWriteMany. Only a cluster that backs up to a
+	// volume has it.
 	ConditionBackupVolumeReady = "BackupVolumeReady"
 )
 
@@ -284,7 +285,8 @@ type RaftSpec struct {
 	EndElectionTimeoutMs *int32 `json:"endElectionTimeoutMs,omitempty"`
 
 	// enableCheckQuorum makes a leader that has lost contact with a majority step down
-	// (--raft-enable-check-quorum).
+	// (--raft-enable-check-quorum). The server turns it on by default. Kahuna 1.16.9 and later take
+	// both true and false; an older server can only be told true, so false has no effect there.
 	// +optional
 	EnableCheckQuorum *bool `json:"enableCheckQuorum,omitempty"`
 
@@ -477,6 +479,99 @@ type BackupVolumeSpec struct {
 	Claim *VolumeSpec `json:"claim,omitempty"`
 }
 
+// BackupGCSSpec keeps the backups in a Google Cloud Storage bucket instead of on a shared volume. The
+// server loads the gcs backup target from the Kahuna.Storage.Gcs extension (kahunakv/kahuna-gcs), and
+// every node reads the one catalog in the bucket, so no volume is shared between the nodes.
+//
+// The bucket must exist, and the nodes' identity must be allowed to use it. With the default bucket
+// checks, the bucket must also have uniform bucket-level access and enforced public access prevention.
+// A node whose bucket fails a check does not start: the operator stops the rollout at that node.
+// Needs Kahuna 1.16.3 or later.
+// +kubebuilder:validation:XValidation:rule="!has(self.options) || self.options.all(k, k.startsWith('gcs.') && !(k in ['gcs.bucket', 'gcs.prefix', 'gcs.credentials-path']))",message="backup.gcs.options keys must start with gcs. and must not be gcs.bucket, gcs.prefix or gcs.credentials-path, which have their own fields"
+type BackupGCSSpec struct {
+	// bucket holds the manifests and the backup artifacts (gcs.bucket). Neither Kahuna nor the
+	// operator creates it.
+	// +kubebuilder:validation:MinLength=3
+	// +kubebuilder:validation:MaxLength=222
+	// +required
+	Bucket string `json:"bucket"`
+
+	// prefix starts the name of every object that the cluster writes (gcs.prefix). Defaults to
+	// "<namespace>/<name>/", so clusters can share a bucket. Each cluster needs a prefix of its own:
+	// a cluster never sees the objects of another prefix. Set it explicitly to keep the prefix when
+	// you restore the backups into a cluster with a different name. "" is the bucket root.
+	// +kubebuilder:validation:MaxLength=512
+	// +optional
+	Prefix *string `json:"prefix,omitempty"`
+
+	// credentialsSecretRef names a Secret key that holds a service-account key file
+	// (gcs.credentials-path). Unset uses Application Default Credentials, which is the better choice
+	// where it works: on GKE, workload identity through spec.serviceAccountName.
+	// +optional
+	CredentialsSecretRef *corev1.SecretKeySelector `json:"credentialsSecretRef,omitempty"`
+
+	// extension says where each node gets the Kahuna.Storage.Gcs extension bundle. Defaults to
+	// package 1.16.3 from nuget.org.
+	// +kubebuilder:default={package: {version: "1.16.3", sha256: "f1a5d83977ffa6f71f2f6efb6dea4ec43bc17423fd1743888119f17c51388973"}}
+	// +optional
+	Extension *BackupExtensionSpec `json:"extension,omitempty"`
+
+	// options are further settings of the gcs target, passed as --extension-option key=value, such
+	// as gcs.deletion-policy-reaction: fail. See the configuration page of kahuna-gcs for the keys.
+	// The server refuses to start on a gcs.* key it does not know.
+	// +optional
+	Options map[string]string `json:"options,omitempty"`
+}
+
+// BackupExtensionSpec says where the nodes get an extension bundle: from a package that an init
+// container fetches, or from the Kahuna image itself.
+// +kubebuilder:validation:XValidation:rule="has(self.package) != has(self.assemblyPath)",message="exactly one of extension.package or extension.assemblyPath must be set"
+type BackupExtensionSpec struct {
+	// package is fetched by an init container when a pod starts.
+	// +optional
+	Package *ExtensionPackageSpec `json:"package,omitempty"`
+
+	// assemblyPath is the path of the extension DLL inside spec.image, for an image that already
+	// carries the bundle (the DLL, its .deps.json and its dependencies, in one directory). Nothing is
+	// fetched. Use it where the pods cannot reach a package source.
+	// +kubebuilder:validation:Pattern=`^/.+\.dll$`
+	// +optional
+	AssemblyPath string `json:"assemblyPath,omitempty"`
+}
+
+// ExtensionPackageSpec is a NuGet package that carries an extension bundle under
+// tools/kahuna-extension/.
+//
+// An init container downloads the package the first time a node starts with it, checks its SHA-256,
+// and keeps it on the node's data volume. A later start of the node checks the copy and does not
+// download again, so a node restarts without the package source. The bundle is unpacked into a
+// volume that lives as long as the pod.
+type ExtensionPackageSpec struct {
+	// version of the Kahuna.Storage.Gcs package. Kahuna refuses a package built against a newer
+	// Kahuna.Core than the server's, so keep it at or below the server version.
+	// +kubebuilder:validation:Pattern=`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$`
+	// +required
+	Version string `json:"version"`
+
+	// sha256 is the digest of the .nupkg file, in lowercase hexadecimal. A package with another
+	// digest is refused and the node does not start. The extension is fully trusted code: it runs in
+	// the server process with the server's privileges.
+	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
+	// +required
+	SHA256 string `json:"sha256"`
+
+	// url to download the package from. Defaults to the nuget.org flat container URL of version.
+	// Set it to use a mirror.
+	// +kubebuilder:validation:Pattern=`^https?://`
+	// +optional
+	URL string `json:"url,omitempty"`
+
+	// image runs the download. It needs sh, wget, sha256sum and unzip.
+	// +kubebuilder:default="alpine:3.24.4"
+	// +optional
+	Image string `json:"image,omitempty"`
+}
+
 // BackupRetentionSpec bounds how many backups the server keeps. The server deletes whole chains
 // (a full backup and the incrementals on top of it), and always keeps the newest chain. A bound
 // that is not set does not apply. With no bound set, the server keeps every backup.
@@ -497,7 +592,8 @@ type BackupRetentionSpec struct {
 	MaxBytes *resource.Quantity `json:"maxBytes,omitempty"`
 }
 
-// BackupSpec turns on scheduled backups to a volume that every node shares.
+// BackupSpec turns on scheduled backups to a volume that every node shares, or to a Google Cloud
+// Storage bucket.
 //
 // Full backups are coordinated: the server takes them at one cut time that is the same for every
 // partition. Incremental backups add the log written since the latest backup. Under a replication
@@ -509,6 +605,7 @@ type BackupRetentionSpec struct {
 //
 // Adding, removing or changing anything here except the schedules and suspend changes the server
 // command line, which rolls the cluster one node at a time.
+// +kubebuilder:validation:XValidation:rule="has(self.volume) != has(self.gcs)",message="exactly one of backup.volume or backup.gcs must be set"
 type BackupSpec struct {
 	// schedule is when to take a full backup, in cron format ("0 2 * * *", "@daily"). Times are UTC
 	// unless the schedule starts with CRON_TZ=<zone>. The first full backup runs as soon as the
@@ -535,9 +632,13 @@ type BackupSpec struct {
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
 
 	// volume is the shared volume that holds the backups. The server writes them under a
-	// directory named after the cluster, so two clusters can share one claim.
-	// +required
-	Volume BackupVolumeSpec `json:"volume"`
+	// directory named after the cluster, so two clusters can share one claim. Set this or gcs.
+	// +optional
+	Volume *BackupVolumeSpec `json:"volume,omitempty"`
+
+	// gcs keeps the backups in a Google Cloud Storage bucket. Set this or volume.
+	// +optional
+	GCS *BackupGCSSpec `json:"gcs,omitempty"`
 
 	// clusterID is stamped into every backup (--pitr-backup-cluster-id). A node seeded from a backup
 	// refuses a backup with a different id. Defaults to <namespace>/<name>. Set it explicitly to
@@ -597,7 +698,7 @@ type KahunaClusterSpec struct {
 	// image moves on its own re-rolls every node on a registry push, and the generated command
 	// line is version-specific: a flag the new server no longer accepts stops the node at
 	// startup. Raise this default deliberately, once the flags are checked against that release.
-	// +kubebuilder:default="kahunakv/kahuna:1.15.6"
+	// +kubebuilder:default="kahunakv/kahuna:1.17.3"
 	// +optional
 	Image string `json:"image,omitempty"`
 

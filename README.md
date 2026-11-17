@@ -62,7 +62,7 @@ Helm does not upgrade CRDs.
 | Bootstraps | Starts all founding nodes together. Shows `Running` when all nodes vote in the cluster. |
 | Scales | Adds or removes one node at a time. Each node leaves the cluster before the operator deletes its pod. |
 | Autoscales | Optional. Changes the node count with write traffic. |
-| Backs up | Optional. Makes scheduled full and incremental backups to a shared volume. |
+| Backs up | Optional. Makes scheduled full and incremental backups to a shared volume or a Google Cloud Storage bucket. |
 | Upgrades | Restarts one node at a time. Stops when the cluster membership is not stable. |
 | Reports | Shows the members and the `Available`, `Progressing` and `RosterConverged` conditions in `status`. |
 
@@ -74,7 +74,7 @@ Helm does not upgrade CRDs.
 | [Configuration](docs/configuration.md) | Server flags, fields you cannot change, supported Kahuna versions |
 | [TLS](docs/tls.md) | Keystore setup, with or without cert-manager |
 | [Autoscaling](docs/autoscaling.md) | Scale on write traffic |
-| [Backups](docs/backups.md) | Scheduled backups, volume requirements, restore |
+| [Backups](docs/backups.md) | Scheduled backups, volume and bucket requirements, restore |
 | [Operations](docs/operations.md) | Procedures and diagnosis for a running cluster |
 | [Limitations](docs/limitations.md) | Known gaps and missing features |
 | [Development](docs/development.md) | Build, test and run the operator locally |

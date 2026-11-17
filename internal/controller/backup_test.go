@@ -383,7 +383,7 @@ func backupCluster() *kahunav1alpha1.KahunaCluster {
 	c := testCluster(3)
 	c.Spec.Backup = &kahunav1alpha1.BackupSpec{
 		Schedule: testBackupSchedule,
-		Volume:   kahunav1alpha1.BackupVolumeSpec{Claim: &kahunav1alpha1.VolumeSpec{Size: resource.MustParse("10Gi")}},
+		Volume:   &kahunav1alpha1.BackupVolumeSpec{Claim: &kahunav1alpha1.VolumeSpec{Size: resource.MustParse("10Gi")}},
 	}
 	return c
 }
@@ -418,7 +418,7 @@ func TestBackupFlags(t *testing.T) {
 
 func TestBackupVolumes(t *testing.T) {
 	c := backupCluster()
-	c.Spec.Backup.Volume = kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared-nfs")}
+	c.Spec.Backup.Volume = &kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared-nfs")}
 	c.Spec.Backup.MACKeySecretRef = &corev1.SecretKeySelector{
 		LocalObjectReference: corev1.LocalObjectReference{Name: "my-mac"}, Key: "k",
 	}

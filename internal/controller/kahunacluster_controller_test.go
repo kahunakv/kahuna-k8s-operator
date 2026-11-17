@@ -841,7 +841,7 @@ var _ = Describe("KahunaCluster Controller", func() {
 			obj := getCluster()
 			obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
 				Schedule: testBackupSchedule,
-				Volume: kahunav1alpha1.BackupVolumeSpec{
+				Volume: &kahunav1alpha1.BackupVolumeSpec{
 					Claim: &kahunav1alpha1.VolumeSpec{Size: resource.MustParse("5Gi")},
 				},
 			}
@@ -1119,7 +1119,7 @@ var _ = Describe("KahunaCluster Controller", func() {
 			obj := getCluster()
 			obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
 				Schedule: testBackupSchedule,
-				Volume:   kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To(name + "-shared")},
+				Volume:   &kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To(name + "-shared")},
 			}
 			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
 			reconcileWith(rosterOf(cluster, 3), nil)
@@ -1152,7 +1152,7 @@ var _ = Describe("KahunaCluster Controller", func() {
 			obj.Spec.Replication = &kahunav1alpha1.ReplicationSpec{Factor: 3}
 			obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
 				Schedule: testBackupSchedule,
-				Volume:   kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared")},
+				Volume:   &kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared")},
 			}
 			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
 		})
@@ -1163,7 +1163,7 @@ var _ = Describe("KahunaCluster Controller", func() {
 			obj.Spec.Replication = &kahunav1alpha1.ReplicationSpec{Factor: 2}
 			obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
 				Schedule: testBackupSchedule,
-				Volume:   kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared")},
+				Volume:   &kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared")},
 			}
 			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
 
@@ -1176,11 +1176,136 @@ var _ = Describe("KahunaCluster Controller", func() {
 			Expect(failing.Message).To(ContainSubstring("Kahuna 1.12.5"))
 		})
 
+		Context("to a bucket", func() {
+			enableGCSBackups := func() {
+				obj := getCluster()
+				obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
+					Schedule: testBackupSchedule,
+					GCS:      &kahunav1alpha1.BackupGCSSpec{Bucket: testBucket},
+				}
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+			}
+
+			// The default is stored in the object, so a later operator release with a newer default
+			// package does not roll a running cluster.
+			It("stores the default extension package in the object", func() {
+				enableGCSBackups()
+				ext := getCluster().Spec.Backup.GCS.Extension
+				Expect(ext).NotTo(BeNil())
+				Expect(ext.Package).NotTo(BeNil())
+				Expect(ext.Package.Version).To(Equal(defaultGCSPackageVersion))
+				Expect(ext.Package.SHA256).To(Equal(defaultGCSPackageSHA256))
+				Expect(ext.Package.Image).To(Equal(defaultExtensionFetchImage))
+			})
+
+			It("needs no claim, fetches the extension, and takes the first full backup", func() {
+				reconcileWith(rosterOf(cluster, 3), nil)
+				enableGCSBackups()
+				reconcileWith(rosterOf(cluster, 3), nil)
+
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, backupClaimKey(), &corev1.PersistentVolumeClaim{}))).To(BeTrue())
+				secret := &corev1.Secret{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name + "-backup-mac", Namespace: namespace}, secret)).To(Succeed())
+
+				pod := getSTS().Spec.Template.Spec
+				Expect(pod.InitContainers).To(HaveLen(1))
+				Expect(pod.InitContainers[0].Name).To(Equal(fetchExtensionContainerName))
+				volumes := make([]string, 0, len(pod.Volumes))
+				for _, v := range pod.Volumes {
+					volumes = append(volumes, v.Name)
+				}
+				Expect(volumes).To(ContainElements(backupMACVolumeName, extensionVolumeName))
+				Expect(volumes).NotTo(ContainElement(backupVolumeName))
+
+				rollOut()
+				fake := reconcileUsing(&fakeKahuna{membership: rosterOf(cluster, 3)})
+				Eventually(fake.calls).Should(HaveLen(1))
+				Expect(volumeCondition()).To(BeNil())
+				Eventually(func() string {
+					reconcileUsing(&fakeKahuna{membership: rosterOf(cluster, 3)})
+					return getCluster().Status.Backup.LastBackupID
+				}).Should(Equal("backup-1"))
+			})
+
+			It("takes no backup when the image cannot load the gcs target", func() {
+				enableGCSBackups()
+				obj := getCluster()
+				obj.Spec.Image = testPreGCSImage
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+
+				fake := reconcileUsing(&fakeKahuna{membership: rosterOf(cluster, 3)})
+				Expect(fake.calls()).To(BeEmpty())
+				failing := apimeta.FindStatusCondition(getCluster().Status.Conditions, kahunav1alpha1.ConditionBackupFailing)
+				Expect(failing).NotTo(BeNil())
+				Expect(failing.Status).To(Equal(metav1.ConditionTrue))
+				Expect(failing.Reason).To(Equal("UnsupportedImage"))
+				Expect(failing.Message).To(ContainSubstring("Kahuna 1.16.3"))
+			})
+
+			It("rejects a spec with both a volume and a bucket, or neither", func() {
+				obj := getCluster()
+				obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
+					Schedule: testBackupSchedule,
+					Volume:   &kahunav1alpha1.BackupVolumeSpec{ClaimName: ptr.To("shared")},
+					GCS:      &kahunav1alpha1.BackupGCSSpec{Bucket: testBucket},
+				}
+				err := k8sClient.Update(ctx, obj)
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("exactly one of backup.volume or backup.gcs"))
+
+				obj = getCluster()
+				obj.Spec.Backup = &kahunav1alpha1.BackupSpec{Schedule: testBackupSchedule}
+				Expect(k8sClient.Update(ctx, obj)).NotTo(Succeed())
+			})
+
+			It("rejects options that the typed fields own or that are not gcs settings", func() {
+				for _, key := range []string{"gcs.bucket", "gcs.credentials-path", "solarium.environment"} {
+					obj := getCluster()
+					obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
+						Schedule: testBackupSchedule,
+						GCS: &kahunav1alpha1.BackupGCSSpec{
+							Bucket: testBucket, Options: map[string]string{key: "x"},
+						},
+					}
+					err := k8sClient.Update(ctx, obj)
+					Expect(err).To(HaveOccurred(), key)
+					Expect(err.Error()).To(ContainSubstring("backup.gcs.options keys"))
+				}
+			})
+
+			It("rejects an extension with both a package and an assembly path, or a bad digest", func() {
+				obj := getCluster()
+				obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
+					Schedule: testBackupSchedule,
+					GCS: &kahunav1alpha1.BackupGCSSpec{
+						Bucket: testBucket,
+						Extension: &kahunav1alpha1.BackupExtensionSpec{
+							Package:      &kahunav1alpha1.ExtensionPackageSpec{Version: "1.16.3", SHA256: defaultGCSPackageSHA256},
+							AssemblyPath: testBundleDLL,
+						},
+					},
+				}
+				Expect(k8sClient.Update(ctx, obj)).NotTo(Succeed())
+
+				obj = getCluster()
+				obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
+					Schedule: testBackupSchedule,
+					GCS: &kahunav1alpha1.BackupGCSSpec{
+						Bucket: testBucket,
+						Extension: &kahunav1alpha1.BackupExtensionSpec{
+							Package: &kahunav1alpha1.ExtensionPackageSpec{Version: "1.16.3", SHA256: "F1A5"},
+						},
+					},
+				}
+				Expect(k8sClient.Update(ctx, obj)).NotTo(Succeed())
+			})
+		})
+
 		It("rejects a backup volume that names both a claim and a template", func() {
 			obj := getCluster()
 			obj.Spec.Backup = &kahunav1alpha1.BackupSpec{
 				Schedule: testBackupSchedule,
-				Volume: kahunav1alpha1.BackupVolumeSpec{
+				Volume: &kahunav1alpha1.BackupVolumeSpec{
 					ClaimName: ptr.To("shared"),
 					Claim:     &kahunav1alpha1.VolumeSpec{Size: resource.MustParse("5Gi")},
 				},

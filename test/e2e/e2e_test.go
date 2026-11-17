@@ -43,6 +43,8 @@ const (
 	clusterName       = "kahuna"
 	// backupVolumeName names both the hostPath volume and the claim the backup spec mounts.
 	backupVolumeName = "kahuna-e2e-backup"
+	// fakeGCSName names the GCS emulator's Deployment and Service.
+	fakeGCSName = "fake-gcs"
 
 	// Scale steps are one consensus round plus the operator's requeue interval now that nodes are
 	// asked to leave rather than evicted by the failure detector. The allowance stays generous so
@@ -122,9 +124,14 @@ func withPortForward(fn func(baseURL string)) {
 // withPortForwardTo is withPortForward for the named cluster.
 func withPortForwardTo(cluster string, fn func(baseURL string)) {
 	GinkgoHelper()
-	const localPort = 32070
+	withServicePortForward(cluster, 32070, 2070, fn)
+}
+
+// withServicePortForward opens a port-forward to a port of a Service in the test namespace.
+func withServicePortForward(service string, localPort, remotePort int, fn func(baseURL string)) {
+	GinkgoHelper()
 	cmd := exec.Command("kubectl", "-n", testNamespace, "port-forward",
-		"svc/"+cluster, fmt.Sprintf("%d:2070", localPort))
+		"svc/"+service, fmt.Sprintf("%d:%d", localPort, remotePort))
 	Expect(cmd.Start()).To(Succeed())
 	defer func() {
 		_ = cmd.Process.Kill()
@@ -661,6 +668,140 @@ spec:
 		expectConverged(4)
 	})
 
+	// The backups go to a bucket instead of a shared volume. fake-gcs-server stands in for Google
+	// Cloud Storage: it speaks the JSON API but checks no access control, so the bucket checks are
+	// off and no credentials are sent. The nodes fetch the Kahuna.Storage.Gcs package from
+	// nuget.org, as a production cluster does, which is what this spec is for: the bundle loads in
+	// the server, every node reads one catalog from the bucket, and a restarted node starts from its
+	// cached package.
+	It("takes backups to a Google Cloud Storage bucket", func() {
+		const (
+			gcsCluster = clusterName + "-gcs"
+			bucket     = "kahuna-e2e"
+		)
+		field := func(path string) string {
+			return clusterFieldIn(testNamespace, "kahunacluster", gcsCluster, path)
+		}
+		emulator := fmt.Sprintf("http://%s.%s.svc.cluster.local:4443", fakeGCSName, testNamespace)
+
+		By("starting the GCS emulator and creating the bucket")
+		applyYAML(fmt.Sprintf(`
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: %[1]s}
+  template:
+    metadata:
+      labels: {app: %[1]s}
+    spec:
+      # The Service would otherwise put FAKE_GCS_PORT=tcp://... in the environment, which the
+      # emulator reads as its own port setting and refuses.
+      enableServiceLinks: false
+      containers:
+      - name: gcs
+        image: %[3]s
+        imagePullPolicy: IfNotPresent
+        args: [-scheme, http, -port, "4443", -backend, memory, -external-url, %[4]s]
+        ports:
+        - containerPort: 4443
+        readinessProbe:
+          httpGet: {path: /storage/v1/b, port: 4443}
+          periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: %[1]s
+  namespace: %[2]s
+spec:
+  selector: {app: %[1]s}
+  ports:
+  - port: 4443
+    targetPort: 4443
+`, fakeGCSName, testNamespace, fakeGCSImage, emulator))
+		mustKubectl("-n", testNamespace, "rollout", "status", "deployment/"+fakeGCSName, "--timeout=3m")
+		withServicePortForward(fakeGCSName, 34443, 4443, func(gcsURL string) {
+			Eventually(func() error {
+				resp, err := http.Post(gcsURL+"/storage/v1/b", "application/json",
+					strings.NewReader(fmt.Sprintf(`{"name":%q}`, bucket)))
+				if err != nil {
+					return err
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusConflict {
+					return fmt.Errorf("creating the bucket answered %s", resp.Status)
+				}
+				return nil
+			}, time.Minute, time.Second).Should(Succeed())
+		})
+
+		By("founding a cluster that backs up to the bucket")
+		applyYAML(clusterManifestFor(gcsCluster, kahunaImage, 3, fmt.Sprintf(`  backup:
+    schedule: "@daily"
+    incrementalSchedule: "* * * * *"
+    gcs:
+      bucket: %s
+      options:
+        gcs.emulator-base-uri: %s/storage/v1/
+        gcs.require-uniform-bucket-level-access: "false"
+        gcs.require-public-access-prevention: "false"
+`, bucket, emulator)))
+		expectConvergedOf(gcsCluster, 3)
+		Eventually(func() string {
+			return field("{.status.backup.lastBackupID}")
+		}, 2*membershipTimeout, pollInterval).ShouldNot(BeEmpty(), "no backup was taken")
+		full := field("{.status.backup.lastBackupID}")
+		Expect(field(`{.status.conditions[?(@.type=="BackupFailing")].status}`)).To(Equal("False"))
+		Expect(field(`{.status.conditions[?(@.type=="BackupVolumeReady")].status}`)).To(BeEmpty(),
+			"a bucket cluster reports a backup volume")
+
+		By("checking the manifest is in the bucket under the cluster's prefix")
+		prefix := testNamespace + "/" + gcsCluster + "/"
+		withServicePortForward(fakeGCSName, 34443, 4443, func(gcsURL string) {
+			names := bucketObjects(gcsURL, bucket, prefix)
+			Expect(names).To(ContainElement(prefix + strings.ReplaceAll(full, "-", "") + ".manifest"))
+		})
+
+		withPortForwardTo(gcsCluster, func(baseURL string) {
+			By("checking the full backup's chain resolves from the bucket")
+			chain, err := backupChain(baseURL, full)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(chain).NotTo(BeEmpty())
+			Expect(chain[0].Type).To(Equal(kahuna.BackupTypeFull))
+
+			kvSet(baseURL, "e2e/gcs", "in-the-bucket")
+			Eventually(func() string {
+				return field("{.status.backup.lastBackupType}")
+			}, membershipTimeout, pollInterval).Should(Equal(kahuna.BackupTypeIncremental),
+				"no incremental backup was taken")
+			incremental := field("{.status.backup.lastBackupID}")
+			chain, err = backupChain(baseURL, incremental)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(len(chain)).To(BeNumerically(">=", 2), "the incremental is not on a chain")
+			Expect(chain[0].Type).To(Equal(kahuna.BackupTypeFull))
+		})
+
+		By("restarting a node, which starts from the package cached on its data volume")
+		pod := gcsCluster + "-0"
+		mustKubectl("-n", testNamespace, "delete", "pod", pod, "--wait=true")
+		expectConvergedOf(gcsCluster, 3)
+		Expect(mustKubectl("-n", testNamespace, "logs", pod, "-c", "fetch-backup-extension")).
+			To(ContainSubstring("using the cached package"))
+		restarts := podFieldOf(gcsCluster, "{.status.containerStatuses[0].restartCount}")
+		for p, r := range restarts {
+			Expect(r).To(Equal("0"), "%s restarted, so its backup target did not start", p)
+		}
+
+		By("removing the bucket cluster to free the node for the specs after it")
+		mustKubectl("-n", testNamespace, "delete", "kahunacluster", gcsCluster, "--wait=true", "--timeout=3m")
+		mustKubectl("-n", testNamespace, "delete", "deployment,service", fakeGCSName, "--wait=false")
+	})
+
 	// The other specs run kahunaImage from the start. This one founds a second cluster on the
 	// previous release and then moves it to kahunaImage, which is how a user upgrades. The cluster
 	// above stays up, so this spec runs at its end, where no spec counts the namespace's revisions.
@@ -717,6 +858,25 @@ spec:
 		})
 	})
 })
+
+// bucketObjects lists the names of the objects under prefix in an emulator bucket.
+func bucketObjects(gcsURL, bucket, prefix string) []string {
+	GinkgoHelper()
+	resp, err := http.Get(fmt.Sprintf("%s/storage/v1/b/%s/o?prefix=%s", gcsURL, bucket, prefix))
+	Expect(err).NotTo(HaveOccurred())
+	defer func() { _ = resp.Body.Close() }()
+	var list struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	Expect(json.NewDecoder(resp.Body).Decode(&list)).To(Succeed())
+	names := make([]string, 0, len(list.Items))
+	for _, item := range list.Items {
+		names = append(names, item.Name)
+	}
+	return names
+}
 
 // expectRolled waits until every pod in before was replaced, which is how a roll is observed.
 func expectRolled(before map[string]string) {

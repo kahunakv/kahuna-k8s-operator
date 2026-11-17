@@ -434,3 +434,36 @@ func TestTopologyEnvCarriesReplicasAndBootstrapSize(t *testing.T) {
 		}
 	}
 }
+
+// Kahuna 1.16.9 made --raft-enable-check-quorum take a value, and refuses the bare flag. An older
+// server knows only the bare switch.
+func TestCheckQuorumFlagFollowsTheImage(t *testing.T) {
+	const flag = "--raft-enable-check-quorum"
+	for _, tc := range []struct {
+		image string
+		set   *bool
+		want  []string // nil: the flag is absent
+	}{
+		{testCurrentImage, ptr.To(true), []string{"true"}},
+		{testCurrentImage, ptr.To(false), []string{"false"}},
+		{"kahunakv/kahuna:1.16.9", ptr.To(false), []string{"false"}},
+		{testLatestImage, ptr.To(true), []string{"true"}},
+		{testCurrentImage, nil, nil},
+		{testPreGCSImage, ptr.To(true), []string{}},
+		{testPreGCSImage, ptr.To(false), nil},
+	} {
+		c := testCluster(3)
+		c.Spec.Image = tc.image
+		c.Spec.Raft = &kahunav1alpha1.RaftSpec{EnableCheckQuorum: tc.set}
+		args := runEntrypoint(t, c, 3, "kahuna-0", false)
+		if tc.want == nil {
+			if hasFlag(args, flag) {
+				t.Errorf("%s with %v: %s is set", tc.image, tc.set, flag)
+			}
+			continue
+		}
+		if got := argValues(args, flag); !hasFlag(args, flag) || !slices.Equal(got, tc.want) {
+			t.Errorf("%s with %v: %s = %v, want %v", tc.image, *tc.set, flag, got, tc.want)
+		}
+	}
+}

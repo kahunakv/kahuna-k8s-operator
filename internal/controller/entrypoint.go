@@ -20,6 +20,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 
 	kahunav1alpha1 "github.com/kahunakv/k8s-operator/api/v1alpha1"
@@ -70,10 +72,35 @@ func boolFlag(args []string, flag string, v *bool, want bool) []string {
 	return append(args, flag)
 }
 
+// valuedBoolFlagsVersion is the first Kahuna release whose default-on switches take a value.
+// --raft-enable-check-quorum is one of them: from 1.16.9 it must be given true or false, and the bare
+// flag is a parse error. Before it the flag was a bare switch that could only say true.
+var valuedBoolFlagsVersion = [3]int{1, 16, 9}
+
+// valuedBoolFlags reports whether the cluster's image takes "--flag true|false" for the server's
+// default-on switches. An image whose version cannot be read is taken to be a current release.
+func valuedBoolFlags(cluster *kahunav1alpha1.KahunaCluster) bool {
+	v, ok := imageVersion(cluster.Spec.Image)
+	return !ok || slices.Compare(v[:], valuedBoolFlagsVersion[:]) >= 0
+}
+
+// defaultOnFlag appends a switch that the server turns on by default. On a release that takes a value
+// both settings are sent; an older release only knows the bare switch, which can only say true.
+func defaultOnFlag(args []string, cluster *kahunav1alpha1.KahunaCluster, flag string, v *bool) []string {
+	if v == nil {
+		return args
+	}
+	if valuedBoolFlags(cluster) {
+		return append(args, flag, strconv.FormatBool(*v))
+	}
+	return boolFlag(args, flag, v, true)
+}
+
 // sharedMemoryArgs appends the RocksDB shared memory flags. With shared memory on, an unset size
 // gets the former server default, so a spec that sets only sharedMemory starts on Kahuna 1.15.6 and
-// means the same on older releases. The flags keep their former names: 1.15.6 still accepts them,
-// and older releases do not define the --storage-shared-* names that replace them.
+// later and means the same on older releases. The flags keep their former names: 1.15.6 through
+// 1.17.3 still accept them as hidden aliases, and older releases do not define the --storage-shared-*
+// names that replace them.
 func sharedMemoryArgs(args []string, s kahunav1alpha1.StorageSpec) []string {
 	cache, memtable := s.SharedMemoryBudgetMB, s.SharedMemtableBudgetMB
 	if s.SharedMemory != nil && *s.SharedMemory {
@@ -182,7 +209,7 @@ func staticArgs(cluster *kahunav1alpha1.KahunaCluster) []string {
 		args = flagArgs(args, "--raft-voting-timeout", r.VotingTimeoutMs)
 		args = flagArgs(args, "--raft-start-election-timeout", r.StartElectionTimeoutMs)
 		args = flagArgs(args, "--raft-end-election-timeout", r.EndElectionTimeoutMs)
-		args = boolFlag(args, "--raft-enable-check-quorum", r.EnableCheckQuorum, true)
+		args = defaultOnFlag(args, cluster, "--raft-enable-check-quorum", r.EnableCheckQuorum)
 		args = flagArgs(args, "--raft-gossip-interval", r.GossipIntervalMs)
 		args = flagArgs(args, "--raft-gossip-fanout", r.GossipFanout)
 		args = flagArgs(args, "--raft-ping-timeout", r.PingTimeoutMs)
@@ -210,18 +237,27 @@ func staticArgs(cluster *kahunav1alpha1.KahunaCluster) []string {
 		args = flagArgs(args, "--background-writer-workers", w.BackgroundWriter)
 	}
 
+	var assemblies, extensionOptions []string
 	if b := cluster.Spec.Backup; b != nil {
 		args = append(args,
 			"--pitr-backup-dir", backupPath(cluster),
 			"--pitr-backup-cluster-id", backupClusterID(cluster),
 			"--pitr-backup-mac-key-file", backupMACKeyPath,
-			// The periodic GC pass is off because every node shares one backup directory. Its orphan
-			// sweep treats artifacts that have no manifest yet as left over from a crash, and a backup
-			// in progress on another node looks exactly like that: a sweep from any other node would
-			// delete it. With the pass off, GC runs only inline after each backup, on the node that
-			// took it, and the operator never runs two backups of one cluster at once.
+			// The periodic GC pass is off because every node shares one catalog, in a shared directory
+			// or a bucket. Its orphan sweep treats artifacts that have no manifest yet as left over from
+			// a crash, and a backup in progress on another node looks exactly like that: a sweep from
+			// any other node would delete it. With the pass off, GC runs only inline after each backup,
+			// on the node that took it, and the operator never runs two backups of one cluster at once.
 			"--backup-gc-interval", "0",
 		)
+		if backupGCS(cluster) != nil {
+			args = append(args,
+				"--pitr-backup-target", gcsBackupTarget,
+				"--pitr-backup-scratch-dir", backupScratchDir,
+			)
+			assemblies = append(assemblies, gcsAssemblyPath(cluster))
+			extensionOptions = append(extensionOptions, gcsExtensionOptions(cluster)...)
+		}
 		if r := b.Retention; r != nil {
 			args = flagArgs(args, "--backup-retention-max-chains", r.MaxChains)
 			if r.MaxAge != nil {
@@ -233,10 +269,28 @@ func staticArgs(cluster *kahunav1alpha1.KahunaCluster) []string {
 		}
 	}
 
+	// --extension-assembly and --extension-option take several values after one flag. When the
+	// operator sets one of them, the same flag in extraArgs adds its values to the operator's instead
+	// of replacing them: the server refuses a repeated option, and a replacement would drop the backup
+	// target from a cluster that also loads, say, a storage engine extension. When the operator does
+	// not set the flag, extraArgs stay exactly as written.
+	extra := cluster.Spec.ExtraArgs
+	for _, l := range []struct {
+		flag   string
+		values []string
+	}{{"--extension-assembly", assemblies}, {"--extension-option", extensionOptions}} {
+		if len(l.values) == 0 {
+			continue
+		}
+		var added []string
+		extra, added = takeListFlag(extra, l.flag)
+		args = append(append(args, l.flag), append(l.values, added...)...)
+	}
+
 	// extraArgs go last, and any flag they set is dropped from the generated set first: the server
 	// refuses a repeated option outright ("defined multiple times") rather than taking the last
 	// value, so appending alone would turn an override into a node that never starts.
-	return append(withoutOverridden(args, cluster.Spec.ExtraArgs), cluster.Spec.ExtraArgs...)
+	return append(withoutOverridden(args, extra), extra...)
 }
 
 // withoutOverridden drops every flag in generated, together with the values that follow it, that
@@ -418,6 +472,14 @@ exec dotnet %s \
 		strings.Join(quoted, " "),
 		serverDLLPath,
 	)
+
+	// The package of a backup extension reaches the pod through the init container, not through
+	// this script. Naming it here puts it under the config hash, so a node that still runs another
+	// package counts as not yet rolled, and no backup starts across two versions of the target.
+	if p := gcsPackage(cluster); p != nil {
+		fmt.Fprintf(&b, "\n# Backup extension: Kahuna.Storage.Gcs %s, sha256 %s, unpacked by the %s init container.\n",
+			p.Version, p.SHA256, fetchExtensionContainerName)
+	}
 
 	return b.String()
 }
