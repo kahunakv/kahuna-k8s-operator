@@ -38,7 +38,7 @@ import (
 const (
 	testBucket            = "acme-kahuna-backups"
 	testBundleDLL         = "/opt/gcs/Kahuna.Storage.Gcs.dll"
-	testCurrentImage      = "kahunakv/kahuna:1.17.3"
+	testCurrentImage      = "kahunakv/kahuna:1.20.2"
 	testPreGCSImage       = "kahunakv/kahuna:1.16.2"
 	testGCSKeySecret      = "gcs-key"
 	testGCSKeyFile        = "key.json"

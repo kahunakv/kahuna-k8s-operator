@@ -36,7 +36,7 @@ The operator needs **Kahuna 1.8.1 or later**:
   operator always sets this flag.
 - An older server stops at startup, because it does not know that flag.
 
-`spec.image` defaults to `kahunakv/kahuna:1.17.3`, not to `latest`. A `latest` tag restarts the
+`spec.image` defaults to `kahunakv/kahuna:1.20.2`, not to `latest`. A `latest` tag restarts the
 cluster at each registry push. Also, the operator generates flags for a specific version. Change the
 tag only after you compare the flags with that release.
 
@@ -44,6 +44,15 @@ The default applies only when you create a cluster. An existing cluster keeps it
 change it. Before an upgrade, read the upgrade notes of each release between the two versions. For
 example, Kahuna 1.15.6 adds default limits on client input and connections. It also marks each
 RocksDB store with the Raft endpoint of its node, so a store cannot move to a different node.
+
+Two changes between 1.17.3 and 1.20.2 can affect an upgrade:
+
+- **Do not upgrade from a version before 1.10.1 directly to 1.19.0 or later.** From 1.19.0, a server
+  writes settled transactions in a form that a server before 1.10.1 reads incorrectly. During the
+  rolling restart, the old nodes can lose committed values without an error. Upgrade to 1.17.3 first.
+  When `status.currentImage` shows 1.17.3, upgrade to the newer version.
+- From 1.18.2, `--kv-write-precise-wake` is on by default and takes `true` or `false`. If `extraArgs`
+  contains the bare flag, remove it before the upgrade.
 
 Some flags depend on the version in the image tag:
 

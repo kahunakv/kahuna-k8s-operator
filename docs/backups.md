@@ -209,7 +209,7 @@ Then no init container runs:
 
 ```yaml
 spec:
-  image: registry.example.com/kahuna-with-gcs:1.17.3
+  image: registry.example.com/kahuna-with-gcs:1.20.2
   backup:
     gcs:
       bucket: acme-kahuna-backups

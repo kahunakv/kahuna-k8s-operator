@@ -46,12 +46,12 @@ var (
 	// --allow-plaintext-listener, which older servers do not define, and Kahuna's parser rejects
 	// an option it does not know rather than ignoring it. A tag older than 1.8.1 here fails every
 	// node at startup.
-	kahunaImage = envOr("KAHUNA_IMAGE", "kahunakv/kahuna:1.17.3")
+	kahunaImage = envOr("KAHUNA_IMAGE", "kahunakv/kahuna:1.20.2")
 	// kahunaPreviousImage is the release the upgrade spec founds a cluster on before it moves that
 	// cluster to kahunaImage. It is the operator's default image before kahunaImage, so the spec
 	// follows the path a user takes when the default moves. Raise it with kahunaImage. The same
 	// 1.8.1 floor applies.
-	kahunaPreviousImage = envOr("KAHUNA_PREVIOUS_IMAGE", "kahunakv/kahuna:1.15.6")
+	kahunaPreviousImage = envOr("KAHUNA_PREVIOUS_IMAGE", "kahunakv/kahuna:1.17.3")
 	// fakeGCSImage stands in for Google Cloud Storage in the bucket backup spec. It is the emulator
 	// the kahuna-gcs tests run against.
 	fakeGCSImage = "fsouza/fake-gcs-server:1.55.1"

@@ -99,7 +99,7 @@ func defaultOnFlag(args []string, cluster *kahunav1alpha1.KahunaCluster, flag st
 // sharedMemoryArgs appends the RocksDB shared memory flags. With shared memory on, an unset size
 // gets the former server default, so a spec that sets only sharedMemory starts on Kahuna 1.15.6 and
 // later and means the same on older releases. The flags keep their former names: 1.15.6 through
-// 1.17.3 still accept them as hidden aliases, and older releases do not define the --storage-shared-*
+// 1.20.2 still accept them as hidden aliases, and older releases do not define the --storage-shared-*
 // names that replace them.
 func sharedMemoryArgs(args []string, s kahunav1alpha1.StorageSpec) []string {
 	cache, memtable := s.SharedMemoryBudgetMB, s.SharedMemtableBudgetMB
