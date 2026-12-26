@@ -36,7 +36,7 @@ The operator needs **Kahuna 1.8.1 or later**:
   operator always sets this flag.
 - An older server stops at startup, because it does not know that flag.
 
-`spec.image` defaults to `kahunakv/kahuna:1.20.2`, not to `latest`. A `latest` tag restarts the
+`spec.image` defaults to `kahunakv/kahuna:1.21.4`, not to `latest`. A `latest` tag restarts the
 cluster at each registry push. Also, the operator generates flags for a specific version. Change the
 tag only after you compare the flags with that release.
 
@@ -45,7 +45,7 @@ change it. Before an upgrade, read the upgrade notes of each release between the
 example, Kahuna 1.15.6 adds default limits on client input and connections. It also marks each
 RocksDB store with the Raft endpoint of its node, so a store cannot move to a different node.
 
-Two changes between 1.17.3 and 1.20.2 can affect an upgrade:
+Three changes between 1.17.3 and 1.21.4 can affect an upgrade:
 
 - **Do not upgrade from a version before 1.10.1 directly to 1.19.0 or later.** From 1.19.0, a server
   writes settled transactions in a form that a server before 1.10.1 reads incorrectly. During the
@@ -53,6 +53,20 @@ Two changes between 1.17.3 and 1.20.2 can affect an upgrade:
   When `status.currentImage` shows 1.17.3, upgrade to the newer version.
 - From 1.18.2, `--kv-write-precise-wake` is on by default and takes `true` or `false`. If `extraArgs`
   contains the bare flag, remove it before the upgrade.
+- From 1.20.0, a server can abort a transaction whose session was lost. A server before 1.20.0 does not
+  check the age of the transaction when it applies that abort, so the setting must be off while the two
+  versions run together. When you upgrade from a version before 1.20.0, change the image and add the
+  flag in the same edit:
+
+  ```yaml
+  spec:
+    image: kahunakv/kahuna:1.21.4
+    extraArgs: ["--lost-session-presumed-abort", "false"]
+  ```
+
+  Do not add the flag before you change the image: an older server does not know it and stops at
+  startup. When `status.currentImage` shows the new version, remove the flag. This restarts the nodes
+  one more time. An upgrade from 1.20.2 does not need the flag.
 
 Some flags depend on the version in the image tag:
 
